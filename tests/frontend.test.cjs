@@ -4,7 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-async function loadApp({ delayInitialLoad = false, initialFailure = false } = {}) {
+async function loadApp({ delayInitialLoad = false, initialFailure = false, clock = Date } = {}) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) {
@@ -33,16 +33,24 @@ async function loadApp({ delayInitialLoad = false, initialFailure = false } = {}
 
   const requests = [];
   const alerts = [];
+  const timers = [];
   let confirm = true;
   let fail = initialFailure;
   let conflictMessage = "";
   let releaseInitialLoad;
   const initialLoad = new Promise((resolve) => { releaseInitialLoad = resolve; });
   const context = vm.createContext({
+    Date: clock,
     document: { getElementById: element, querySelector: element },
     window: {
       crypto: { randomUUID: () => "test-entry" },
-      setTimeout: () => 1, clearTimeout() {},
+      setTimeout: (callback, delay) => {
+        timers.push({ callback, delay, active: true });
+        return timers.length;
+      },
+      clearTimeout: (id) => {
+        if (timers[id - 1]) timers[id - 1].active = false;
+      },
       alert: (message) => alerts.push(message),
       confirm: () => confirm,
     },
@@ -82,7 +90,7 @@ async function loadApp({ delayInitialLoad = false, initialFailure = false } = {}
   const namespace = async (name) =>
     (await modules.get(path.join(__dirname, "..", "js", name))).namespace;
   return {
-    element, requests, alerts,
+    element, requests, alerts, timers,
     state: (await namespace("state.js")).state,
     data: await namespace("data.js"),
     views: await namespace("views.js"),
@@ -438,6 +446,42 @@ test("logout reloads public state and restores volunteer windows", async () => {
   assert.equal(app.state.entriesCache.length, 0);
   assert.equal(app.element(".schedule-panel").classList.contains("hidden"), false);
   assert.equal(app.element("admin-content").classList.contains("hidden"), true);
+});
+
+test("admin list hides past signups at midnight without deleting them", async () => {
+  let now = new Date(2030, 0, 2, 23, 59, 0);
+  class Clock extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [now.getTime()]));
+    }
+  }
+  const app = await loadApp({ clock: Clock });
+  app.state.entriesCache = [
+    { id: "past", name: "Past volunteer", date: "2030-01-01" },
+    { id: "today", name: "Today volunteer", date: "2030-01-02" },
+    { id: "future", name: "Future volunteer", date: "2030-01-03" },
+  ].map((entry) => ({ start: "11:45", end: "12:45", ...entry }));
+  app.views.renderAdminEntries();
+
+  let table = app.element("admin-entries").innerHTML;
+  assert.doesNotMatch(table, /Past volunteer/);
+  assert.match(table, /Today volunteer/);
+  assert.match(table, /Future volunteer/);
+  const timer = app.timers.filter((item) => item.active).at(-1);
+  assert.equal(timer.delay, 60_000);
+
+  now = new Date(2030, 0, 3, 0, 0, 0);
+  timer.callback();
+  table = app.element("admin-entries").innerHTML;
+  assert.doesNotMatch(table, /Today volunteer/);
+  assert.match(table, /Future volunteer/);
+  assert.equal(app.state.entriesCache.length, 3);
+  assert.equal(app.data.getDateEntries("2030-01-02").length, 1);
+  assert.equal(app.requests.filter((request) => request.method === "DELETE").length, 0);
+
+  now = new Date(2030, 0, 4, 0, 0, 0);
+  app.views.renderAdminEntries();
+  assert.match(app.element("admin-entries").innerHTML, /No upcoming volunteer sign-ups/);
 });
 
 test("admin volunteer details show requested reminder status without exposing it in public day details", async () => {

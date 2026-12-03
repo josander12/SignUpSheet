@@ -176,6 +176,8 @@ invalidating the number clears consent. The server requires explicit boolean
 opts a volunteer in. Existing signups remain opted out after migration.
 The admin volunteer details table and day details show whether reminders were
 requested for each signup; this is a consent status, not a delivery status.
+The admin volunteer list hides signups after their date has passed according
+to the browser's local date. The signups remain stored and are not deleted.
 Admins can add volunteers from a calendar day's details, including for an
 available child care need. Admin-added signups do not request SMS reminders;
 volunteers must sign themselves up to opt in.

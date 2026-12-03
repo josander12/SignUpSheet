@@ -25,6 +25,8 @@ function reminderConsentLabel(value) {
   return "Unknown";
 }
 
+let adminEntriesRefreshTimer;
+
 export function refreshViews() {
   renderCalendar();
   renderSelectedDateDetail();
@@ -32,7 +34,12 @@ export function refreshViews() {
 }
 
 export function renderAdminEntries() {
-  const entries = [...state.entriesCache].sort((a, b) => {
+  window.clearTimeout(adminEntriesRefreshTimer);
+  const nextDay = new Date();
+  nextDay.setHours(24, 0, 0, 0);
+  adminEntriesRefreshTimer = window.setTimeout(renderAdminEntries, nextDay - new Date());
+
+  const entries = state.entriesCache.filter((entry) => !isPastDate(entry.date)).sort((a, b) => {
     if (a.date === b.date) {
       return toMinutes(a.start) - toMinutes(b.start);
     }
@@ -42,7 +49,7 @@ export function renderAdminEntries() {
   if (entries.length === 0) {
     adminEntries.innerHTML = `
       <div class="empty-state">
-        No volunteer sign-ups yet.
+        No upcoming volunteer sign-ups.
       </div>
     `;
     return;
