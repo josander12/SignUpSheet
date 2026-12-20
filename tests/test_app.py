@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import hmac
 import importlib.util
 import os
 from pathlib import Path
@@ -387,6 +390,73 @@ class ApiTests(unittest.TestCase):
         with patch.dict(os.environ, {"SMS_ENABLED": "typo"}):
             with self.assertRaisesRegex(RuntimeError, "SMS_ENABLED"):
                 self.module.sms_enabled()
+
+    def test_incoming_sms_returns_acknowledgment_for_valid_twilio_signature(self):
+        auth_token = "twilio-test-token"
+        environment = {
+            "TWILIO_AUTH_TOKEN": auth_token,
+            "SMS_ENABLED": "true",
+            "SMS_AUTO_REPLY_ENABLED": "true",
+            "SMS_AUTO_REPLY_TEXT": "Thanks & <received>",
+        }
+        url = "http://localhost/api/twilio/incoming-sms"
+        fields = {"From": "+18015550123", "Body": "Hello", "MessageSid": "SM123"}
+
+        def signature_for(form_fields):
+            signed = url + "".join(
+                key + form_fields[key] for key in sorted(form_fields)
+            )
+            return base64.b64encode(
+                hmac.new(auth_token.encode(), signed.encode(), hashlib.sha1).digest()
+            ).decode()
+
+        with patch.dict(os.environ, environment):
+            response = self.client.post(
+                "/api/twilio/incoming-sms",
+                data=fields,
+                headers={"X-Twilio-Signature": signature_for(fields)},
+            )
+            stop_response = self.client.post(
+                "/api/twilio/incoming-sms",
+                data={**fields, "Body": "STOP"},
+                headers={
+                    "X-Twilio-Signature": signature_for({**fields, "Body": "STOP"})
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/xml")
+        self.assertIn(
+            "<Message>Thanks &amp; &lt;received&gt;</Message>",
+            response.get_data(as_text=True),
+        )
+        self.assertNotIn("<Message>", stop_response.get_data(as_text=True))
+
+    def test_incoming_sms_rejects_bad_signatures_and_is_disabled_by_default(self):
+        auth_token = "twilio-test-token"
+        url = "http://localhost/api/twilio/incoming-sms"
+        fields = {"From": "+18015550123", "Body": "Hello"}
+        signed = url + "".join(key + fields[key] for key in sorted(fields))
+        signature = base64.b64encode(
+            hmac.new(auth_token.encode(), signed.encode(), hashlib.sha1).digest()
+        ).decode()
+        with patch.dict(
+            os.environ, {"TWILIO_AUTH_TOKEN": auth_token}, clear=True
+        ):
+            rejected = self.client.post(
+                "/api/twilio/incoming-sms",
+                data=fields,
+                headers={"X-Twilio-Signature": "invalid"},
+            )
+            disabled = self.client.post(
+                "/api/twilio/incoming-sms",
+                data=fields,
+                headers={"X-Twilio-Signature": signature},
+            )
+
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(disabled.status_code, 200)
+        self.assertNotIn("<Message>", disabled.get_data(as_text=True))
 
     def test_signup_alert_targets_configured_number_not_volunteer_phone(self):
         environment = {

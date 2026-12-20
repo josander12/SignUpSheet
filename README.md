@@ -139,9 +139,9 @@ and shift times in 12-hour Mountain Time.
 Set these Render web service environment variables:
 
 - `SMS_ENABLED`: leave `false` while A2P registration is pending; set `true`
-  after approval to enable both signup alerts and volunteer reminders. Missing
-  settings default to disabled. Disabled SMS does not consume attempts and
-  does not replay old administrator alerts when enabled.
+  after approval to enable SMS sending. Missing settings default to disabled.
+  Disabled SMS does not consume attempts and does not replay old administrator
+  alerts when enabled.
 - `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`: Twilio account credentials.
 - `TWILIO_FROM_NUMBER`: the Twilio number authorized to send SMS, in E.164
   format (for example, `+18015551234`).
@@ -160,8 +160,25 @@ the account. On Render, enter the same Twilio settings separately, keep
 For this deployment, set the GitHub Actions variable `SIGNUP_APP_URL` to
 `https://jimenezhomebuild.com`. Ensure the purchased SMS number is associated
 with the approved campaign's Messaging Service, and configure STOP/HELP handling
-in Twilio. No inbound webhook is needed by this app if Twilio handles those
+in Twilio. No inbound webhook is needed for STOP/HELP if Twilio handles those
 keywords. Verify `/privacy` and `/terms` are publicly accessible after deployment.
+
+## Optional incoming-text acknowledgment
+
+The app can return an automatic acknowledgment when someone texts the Twilio
+number. Set `SMS_AUTO_REPLY_ENABLED=true` in the Render environment in addition
+to `SMS_ENABLED=true`; it is off by default. Optionally set
+`SMS_AUTO_REPLY_TEXT` to customize the acknowledgment. Incoming message contents
+and sender numbers are not stored by the app.
+
+In the Twilio Console, configure the incoming-message webhook for the Messaging
+Service (or the number, depending on your inbound routing) to
+`https://jimenezhomebuild.com/api/twilio/incoming-sms` using HTTP POST. The app
+validates Twilio's request signature before responding, so keep
+`TWILIO_AUTH_TOKEN` current and configure the public URL exactly as shown.
+The app does not acknowledge standard STOP/HELP keywords, leaving those to
+Twilio's configured handling; this acknowledgment is not a replacement for
+opt-out processing or messaging registration.
 
 ## Optional volunteer reminder texts
 

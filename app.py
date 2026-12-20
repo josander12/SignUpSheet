@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import hmac
 import logging
 import math
 import os
@@ -5,7 +8,6 @@ import re
 import secrets
 import sqlite3
 import time
-import base64
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -14,9 +16,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 from uuid import uuid4
+from xml.sax.saxutils import escape
 
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, request, send_from_directory, session
+from flask import Flask, Response, g, jsonify, request, send_from_directory, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.exceptions import Conflict
 
@@ -76,6 +79,7 @@ def log_request_metadata():
     if request.path.startswith("/api/") and request.method in {"POST", "PUT", "DELETE"}:
         if request.path not in {
             "/api/entries", "/api/internal/shift-reminders",
+            "/api/twilio/incoming-sms",
         }:
             expected = session.get("csrf_token")
             supplied = request.headers.get("X-CSRF-Token", "")
@@ -167,6 +171,13 @@ def sms_enabled():
     return value == "true"
 
 
+def incoming_sms_auto_reply_enabled():
+    value = os.environ.get("SMS_AUTO_REPLY_ENABLED", "false").strip().lower()
+    if value not in ("true", "false"):
+        raise RuntimeError("SMS_AUTO_REPLY_ENABLED must be true or false.")
+    return value == "true"
+
+
 def twilio_sender_configured():
     return all(
         os.environ.get(key)
@@ -176,6 +187,27 @@ def twilio_sender_configured():
             "TWILIO_FROM_NUMBER",
         )
     )
+
+
+def valid_twilio_signature(url, form, signature, auth_token):
+    if not signature or not auth_token:
+        return False
+    data = url
+    for key in sorted(form.keys()):
+        for value in sorted(form.getlist(key)):
+            data += key + value
+    expected = base64.b64encode(
+        hmac.new(auth_token.encode(), data.encode(), hashlib.sha1).digest()
+    ).decode()
+    return secrets.compare_digest(expected, signature)
+
+
+def twiml_message(body=""):
+    xml = '<?xml version="1.0" encoding="UTF-8"?><Response>'
+    if body:
+        xml += f"<Message>{escape(body)}</Message>"
+    xml += "</Response>"
+    return Response(xml, mimetype="application/xml")
 
 
 def format_sms_date(date_value):
@@ -372,6 +404,35 @@ def index():
 @app.route("/api/health")
 def health_check():
     return jsonify({"ok": True})
+
+
+@app.route("/api/twilio/incoming-sms", methods=["POST"])
+def incoming_sms():
+    if not valid_twilio_signature(
+        request.url,
+        request.form,
+        request.headers.get("X-Twilio-Signature", ""),
+        os.environ.get("TWILIO_AUTH_TOKEN", ""),
+    ):
+        return jsonify({"error": "Invalid Twilio signature."}), 403
+
+    managed_keyword = request.form.get("Body", "").strip().upper() in {
+        "STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT",
+        "START", "YES", "UNSTOP", "HELP", "INFO",
+    }
+    if (
+        not sms_enabled()
+        or not incoming_sms_auto_reply_enabled()
+        or managed_keyword
+    ):
+        return twiml_message()
+
+    body = os.environ.get(
+        "SMS_AUTO_REPLY_TEXT",
+        "Thanks for texting Jimenez Home Build. Your message has been received. "
+        "Reply STOP to opt out.",
+    )
+    return twiml_message(body)
 
 
 @app.route("/api/entries", methods=["GET", "POST"])
